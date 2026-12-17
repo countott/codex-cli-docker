@@ -1,0 +1,22 @@
+name: Image
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check the published Linux daemon interface
+        run: |
+          git init -q
+          git fetch -q --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          python3 ci/release.py
+          export CODEX_HOME=$(mktemp -d)
+          cli=dist/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex
+          "$cli" app-server daemon version
+          "$cli" app-server daemon start
+          "$cli" app-server daemon version
+          "$cli" app-server daemon stop
+          "$cli" app-server daemon version
