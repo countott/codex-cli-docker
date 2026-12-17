@@ -4,12 +4,13 @@ image=$1
 version=$2
 scratch=$(mktemp -d)
 volume=$(docker volume create)
+offline=$(docker volume create)
 name="smoke-$RANDOM"
 cleanup() {
     rc=$?
     if (( rc )); then docker logs --tail 30 "$name" 2>&1 || true; fi
     docker rm -f "$name" >/dev/null 2>&1 || true
-    docker volume rm "$volume" >/dev/null
+    docker volume rm "$volume" "$offline" >/dev/null
     rm -rf "$scratch"
 }
 trap cleanup EXIT
@@ -89,12 +90,17 @@ opts[3]="Port=$port"
 remote true
 echo 'PASS restart preserved SSH identity, config and sample'
 if [[ ${3:-} == offline ]]; then
-    docker run --rm "${common[@]}" --network none --tmpfs /home/codex:uid=99,gid=100,mode=700 \
+    docker run --rm "${common[@]}" --network none -v "$offline:/home/codex" \
         -v "$PWD/old/codex-linux-x64/vendor/x86_64-unknown-linux-musl:/opt/old:ro" \
         "$image" bash -euc '
         mkdir -p /tmp/codex-run/cold
         echo "Checking cold start on an empty offline volume"
-        start-codex --cold
+        start-codex --cold || {
+            df -h /home/codex
+            codex app-server daemon version || true
+            codex app-server daemon start
+            exit 1
+        }
         codex app-server daemon stop >/dev/null 2>&1
         export CODEX_HOME=/home/codex/previous
         mkdir -p "$CODEX_HOME" /tmp/codex-run/cold
@@ -102,7 +108,12 @@ if [[ ${3:-} == offline ]]; then
         /opt/old/bin/codex app-server daemon start
         /opt/old/bin/codex app-server daemon version | jq -e ".appServerVersion == \"0.177.0\""
         /opt/old/bin/codex app-server daemon stop >/dev/null 2>&1
-        start-codex --cold
+        start-codex --cold || {
+            df -h /home/codex
+            codex app-server daemon version || true
+            codex app-server daemon start
+            exit 1
+        }
         codex app-server daemon version | jq -e ".cliVersion == .appServerVersion"
         codex app-server daemon start >/dev/null 2>&1
         codex app-server daemon version | jq -e ".status == \"running\" and .cliVersion == .appServerVersion"

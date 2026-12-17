@@ -3,7 +3,7 @@ set -euo pipefail
 cd -- "$CODEX_WORKDIR"
 run=/tmp/codex-run
 fail() { echo "Codex daemon: $*; inspect 'codex app-server daemon version' interactively" >&2; exit 1; }
-daemon() { timeout 90 codex app-server daemon "$@" 2>/dev/null; }
+daemon() { timeout --foreground 90 codex app-server daemon "$@" 2>/dev/null; }
 cli=$(codex --version 2>/dev/null)
 cli=${cli#codex-cli }
 [[ $cli =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'unknown CLI version'
