@@ -1,3 +1,103 @@
 #!/bin/bash
 set -euo pipefail
-docker run --rm --read-only --tmpfs /tmp --tmpfs /home/codex:uid=99,gid=100 --cap-drop ALL --security-opt no-new-privileges "$1" codex --version
+image=$1
+version=$2
+scratch=$(mktemp -d)
+volume=$(docker volume create)
+name="smoke-$RANDOM"
+cleanup() {
+    rc=$?
+    if (( rc )); then docker logs --tail 30 "$name" 2>&1 || true; fi
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker volume rm "$volume" >/dev/null
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
+common=(--read-only --cap-drop=ALL --security-opt=no-new-privileges
+    --tmpfs /tmp:rw,nosuid,nodev,mode=1777 --user 99:100)
+ssh-keygen -q -t ed25519 -C '' -N '' -f "$scratch/id"
+sudo chown root:root "$scratch/id.pub"
+chmod 600 "$scratch/id"
+work='/workspace/test space'
+mkdir "$scratch/dir"
+chmod 755 "$scratch" "$scratch/dir"
+docker run -d --name "$name" "${common[@]}" -v "$volume:/home/codex" \
+    -v "$scratch/id.pub:/etc/ssh/codex_authorized_keys:ro" -v "$scratch/dir:$work:ro" \
+    -e CODEX_WORKDIR="$work" -p 127.0.0.1::2222 "$image" >/dev/null
+dc() { docker exec "$name" "$@"; }
+ready() {
+    for i in {1..35}; do
+        if dc health >/dev/null 2>&1; then return; fi
+        sleep 1
+    done
+    return 1
+}
+ready
+dc bash -ec '
+    test "$(id -u)" = 99 && test "$(id -g)" = 100 && test "$(id -un)" = codex
+    test "$HOME" = /home/codex && test "$CODEX_HOME" = /home/codex/.codex
+    grep -Eq "^CapEff:[[:space:]]+0+$" /proc/1/status
+    grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/1/status
+    ! touch /etc/ssh/codex_authorized_keys 2>/dev/null
+    test -z "$(find /etc/ssh -name ssh_host_\\*)"
+    test -x /usr/bin/tini
+    for app in python3 node ssh sftp git curl rg jq sqlite3 zip unzip file ps qrencode playwright; do command -v "$app"; done
+    python3 -m venv /tmp/check
+    grep -q "^approval_policy = \"on-request\"" "$CODEX_HOME/config.toml"
+    grep -q "^sandbox_mode = \"workspace-write\"" "$CODEX_HOME/config.toml"
+    grep -q "^network_access = false" "$CODEX_HOME/config.toml"
+    grep -q "^check_for_update_on_startup = false" "$CODEX_HOME/config.toml"
+    node -v | grep "^v24\."
+    /usr/sbin/sshd -T | grep -E "^(allowstreamlocalforwarding|allowtcpforwarding|permitrootlogin|passwordauthentication|allowagentforwarding|x11forwarding) "
+'
+test "$(dc codex --version)" = "codex-cli $version"
+if dc codex login status >/dev/null 2>&1 || dc codex-pair >/dev/null 2>&1; then exit 1; fi
+docker logs "$name" 2>&1 | grep -q 'Waiting for interactive login'
+echo "PASS restricted runtime, anonymous startup, CLI $version, no unattended pairing"
+port=$(docker port "$name" 2222/tcp | cut -d: -f2)
+opts=(-F /dev/null -o "Port=$port" -o IdentitiesOnly=yes -i "$scratch/id" -o BatchMode=yes
+      -o "UserKnownHostsFile=$scratch/known" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5)
+remote() { ssh "${opts[@]}" codex@127.0.0.1 "$@"; }
+test "$(remote pwd)" = "$work"
+test "$(remote 'codex --version')" = "codex-cli $version"
+if ssh "${opts[@]}" -o PubkeyAuthentication=no -o PreferredAuthentications=password \
+    codex@127.0.0.1 true 2>"$scratch/deny"; then exit 1; fi
+grep -F 'Permission denied (publickey)' "$scratch/deny"
+if ssh "${opts[@]}" root@127.0.0.1 true 2>/dev/null; then exit 1; fi
+head -c 256 /dev/urandom >"$scratch/sample"
+printf 'put %s /tmp/upload\nget /tmp/upload %s\n' "$scratch/sample" "$scratch/result" |
+    sftp -q -b - "${opts[@]}" codex@127.0.0.1
+cmp "$scratch/sample" "$scratch/result"
+echo 'PASS key SSH, password and root rejection, spaced workdir, SFTP round trip'
+dc node -e '
+(async()=> {
+  const browser=await require("playwright").chromium.launch({headless:true});
+  const page=await browser.newPage();
+  await page.setContent("<h1>测试</h1>");
+  if(await page.textContent("h1")!=="测试") throw Error("render");
+  console.log("PASS Playwright Chromium headless shell",browser.version());
+  await browser.close();
+})().catch(e=>{console.error(e);process.exit(1)})'
+remote 'echo "# preserve" >> "$CODEX_HOME/config.toml"; mkdir -p "$CODEX_HOME/sessions"; head -c 32 /dev/urandom >"$CODEX_HOME/sessions/sample"'
+fingerprint() { dc sha256sum /home/codex/{.ssh/ssh_host_ed25519_key,.codex/config.toml,.codex/sessions/sample}; }
+before=$(fingerprint)
+docker restart -t 3 "$name" >/dev/null
+ready
+test "$before" = "$(fingerprint)"
+remote true
+echo 'PASS restart preserved SSH identity, config and sample'
+if [[ ${3:-} == offline ]]; then
+    docker run --rm "${common[@]}" --network none --tmpfs /home/codex:uid=99,gid=100,mode=700 \
+        -v "$PWD/old/codex-linux-x64/vendor/x86_64-unknown-linux-musl:/opt/old:ro" \
+        "$image" bash -euc '
+        mkdir -p /tmp/codex-run/cold
+        /opt/old/bin/codex app-server daemon start >/dev/null 2>&1
+        /opt/old/bin/codex app-server daemon version | jq -e ".appServerVersion == \"0.177.0\""
+        /opt/old/bin/codex app-server daemon stop >/dev/null 2>&1
+        start-codex --cold
+        codex app-server daemon version | jq -e ".cliVersion == .appServerVersion"
+        codex app-server daemon start >/dev/null 2>&1
+        codex app-server daemon version | jq -e ".status == \"running\" and .cliVersion == .appServerVersion"
+        codex app-server daemon stop >/dev/null 2>&1
+        echo "PASS offline upgrade and idempotent restart"'
+fi

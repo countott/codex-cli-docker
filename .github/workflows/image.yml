@@ -28,8 +28,10 @@ jobs:
       - name: Verify official stable packages
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 ci/release.py
+        run: |
+          python3 ci/release.py
+          python3 -c 'from ci.release import *; download(*resolve("0.177.0"), pathlib.Path("old"))'
       - name: Build
         run: docker build --platform linux/amd64 -t local:test .
       - name: Test
-        run: bash ci/test.sh local:test
+        run: bash ci/test.sh local:test "$(jq -r .version dist/codex/package.json)" offline
