@@ -1,0 +1,43 @@
+#!/bin/bash
+set -euo pipefail
+cd -- "$CODEX_WORKDIR"
+run=/tmp/codex-run
+fail() { echo "Codex daemon: $*; inspect 'codex app-server daemon version' interactively" >&2; exit 1; }
+daemon() { timeout 90 codex app-server daemon "$@" 2>/dev/null; }
+cli=$(codex --version 2>/dev/null)
+cli=${cli#codex-cli }
+[[ $cli =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'unknown CLI version'
+if [[ ${1:-} == --cold ]]; then
+    # Only the entrypoint may consume this single-use gate, before opening SSH.
+    rmdir "$run/cold" || fail 'cold start gate closed'
+else
+    codex login status >/dev/null 2>&1 || fail 'login required'
+fi
+current="$CODEX_HOME/packages/app-server-daemon/current"
+verify() {
+    jq -e --arg v "$cli" '.status == "running" and .cliVersion == $v and
+        .appServerVersion == $v and .managedCodexVersion == $v' >/dev/null <<<"$1" ||
+        fail 'incompatible running version, no forced restart'
+}
+if status=$(daemon version); then
+    verify "$status"
+else
+    if [[ -e $current || -L $current ]]; then
+        old=$(jq -er '.version' "$current/codex-package.json") || fail 'invalid installed manifest'
+        [[ $old =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -x $current/bin/codex ]] || fail 'unknown managed package'
+        if [[ $old != "$cli" ]]; then
+            [[ ${1:-} == --cold ]] || fail 'restart the idle container to synchronize'
+            [[ $(printf '%s\n' "$old" "$cli" | sort -V | tail -1) == "$cli" ]] || fail 'refusing downgrade'
+            help=$(daemon update --help) || fail 'no update support'
+            [[ $help == *--from-cli* && $help == *--yes* ]] || fail 'incompatible update options'
+            echo "Synchronizing inactive daemon $old -> $cli from image"
+            daemon update --from-cli --yes >/dev/null || fail 'offline update failed'
+        fi
+    fi
+    daemon start >/dev/null || fail 'could not start managed service'
+    status=$(daemon version) || fail 'no response after startup'
+    verify "$status"
+fi
+touch "$run/active"
+rm -f "$run/error"
+echo "Managed daemon running at $cli"

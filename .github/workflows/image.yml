@@ -1,29 +1,35 @@
 name: Image
-on: [push, workflow_dispatch]
-permissions:
-  contents: read
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md']
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 */6 * * *'
+permissions: {}
+concurrency:
+  group: image-${{ github.event_name == 'pull_request' && github.ref || 'stable' }}
+  cancel-in-progress: false
 jobs:
-  verify:
+  build:
+    if: github.event_name == 'pull_request' || (github.repository == 'countott/codex-cli-docker' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main')
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
-      - name: Check the published Linux daemon interface
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Fetch exact source
         run: |
           git init -q
           git fetch -q --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
-          python3 ci/release.py
-          unset GH_TOKEN
-          export CODEX_HOME=$(mktemp -d "$HOME/test.XXXXXXXX")
-          cli=dist/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex
-          "$cli" app-server daemon version || echo "No active socket on clean install"
-          "$cli" app-server daemon start
-          "$cli" app-server daemon version
-          "$cli" app-server daemon stop
-          "$cli" app-server daemon version || true
-          "$cli" app-server daemon start
-          "$cli" app-server daemon version
-          "$cli" app-server daemon stop
-          exit 0
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify official stable packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/release.py
+      - name: Build
+        run: docker build --platform linux/amd64 -t local:test .
+      - name: Test
+        run: bash ci/test.sh local:test

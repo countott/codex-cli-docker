@@ -1,0 +1,13 @@
+#!/bin/bash
+set -eu
+[[ -t 0 && -t 1 && -t 2 ]] || { echo 'Requires an interactive terminal' >&2; exit 1; }
+if ! codex login status >/dev/null 2>&1; then
+    read -rp 'Start device login? [y/N] ' reply
+    [[ $reply == y ]] || exit 1
+    codex login --device-auth
+fi
+start-codex
+read -rp 'Enable remote control and request a pairing code? [y/N] ' reply
+[[ $reply == y ]] || exit 0
+codex app-server daemon enable-remote-control
+exec codex remote-control pair

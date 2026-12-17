@@ -1,0 +1,24 @@
+Port 2222
+HostKey /home/codex/.ssh/ssh_host_ed25519_key
+PidFile /tmp/codex-run/sshd.pid
+AllowUsers codex
+AuthorizedKeysFile /etc/ssh/codex_authorized_keys
+StrictModes yes
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+PermitEmptyPasswords no
+KbdInteractiveAuthentication no
+UsePAM no
+PermitRootLogin no
+AllowAgentForwarding no
+AllowTcpForwarding no
+AllowStreamLocalForwarding local
+X11Forwarding no
+PermitTunnel no
+PermitUserEnvironment no
+PermitUserRC no
+PrintMotd no
+PrintLastLog no
+LogLevel ERROR
+Subsystem sftp internal-sftp

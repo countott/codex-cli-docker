@@ -1,0 +1,47 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+[[ $CODEX_WORKDIR = /* && $CODEX_WORKDIR != *$'\n'* ]] || { echo 'Invalid CODEX_WORKDIR' >&2; exit 1; }
+cd -- "$CODEX_WORKDIR"
+mkdir -p "$CODEX_HOME"
+conf="$CODEX_HOME/config.toml"
+if [[ ! -e $conf && ! -L $conf ]]; then
+    (set -C; cat >"$conf" <<'TOML'
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
+check_for_update_on_startup = false
+[sandbox_workspace_write]
+network_access = false
+TOML
+    )
+fi
+if [[ $1 != serve ]]; then exec "$@"; fi
+run=/tmp/codex-run
+mkdir -p "$run" "$HOME/.ssh"
+printf '%s\n' "$CODEX_WORKDIR" >"$run/workdir"
+key=$HOME/.ssh/ssh_host_ed25519_key
+if [[ ! -e $key && ! -L $key ]]; then
+    ssh-keygen -q -t ed25519 -N '' -C '' -f "$key" </dev/null
+fi
+/usr/sbin/sshd -t
+if result=$(codex login status 2>&1); then
+    mkdir "$run/cold"
+    start-codex --cold || touch "$run/error"
+elif [[ $result == *"Not logged in"* ]]; then
+    echo 'Waiting for interactive login (SSH available)'
+else
+    echo 'Cannot read login status, check configuration interactively' >&2
+    touch "$run/error"
+fi
+unset result
+# Login performed later via SSH or docker exec. Never update a live installation.
+(
+    while [[ ! -e $run/active && ! -e $run/error ]]; do
+        sleep 15
+        if codex login status >/dev/null 2>&1; then
+            start-codex || touch "$run/error"
+            break
+        fi
+    done
+) </dev/null &
+exec /usr/sbin/sshd -D -e
