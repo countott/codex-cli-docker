@@ -68,14 +68,25 @@ jobs:
             python3 ci/plan.py guard
           }
           current
-          docker tag local:test "$IMAGE:$TAG"
-          docker tag local:test "$IMAGE:latest"
-          docker push --platform linux/amd64 "$IMAGE:$TAG" | tee "$RUNNER_TEMP/version.log"
-          digest=$(awk '/digest: sha256:/{print $3}' "$RUNNER_TEMP/version.log" | tail -1)
+          if ! command -v skopeo; then
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends skopeo
+          fi
+          auth="$DOCKER_CONFIG/config.json"
+          docker save -o "$RUNNER_TEMP/image.tar" local:test
+          skopeo copy --retry-times 4 --authfile "$auth" --digestfile "$RUNNER_TEMP/digest" \
+            "docker-archive:$RUNNER_TEMP/image.tar" "docker://$IMAGE:$TAG"
+          digest=$(cat "$RUNNER_TEMP/digest")
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$IMAGE:$TAG $digest"
+          remote() {
+            skopeo inspect --retry-times 3 --authfile "$auth" --raw "docker://$IMAGE:$1"
+          }
+          test "$(remote "$TAG" | jq -r .config.digest)" = "$(docker inspect -f '{{.Id}}' local:test)"
           test "$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          docker push --platform linux/amd64 "$IMAGE:latest" | tee "$RUNNER_TEMP/latest.log"
-          grep -F "digest: $digest " "$RUNNER_TEMP/latest.log"
+          skopeo copy --retry-times 4 --authfile "$auth" --preserve-digests \
+            "docker://$IMAGE@$digest" "docker://$IMAGE:latest"
+          test "sha256:$(remote latest | sha256sum | cut -d' ' -f1)" = "$digest"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "$IMAGE:$TAG — $IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
   publish:

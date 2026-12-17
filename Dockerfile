@@ -27,10 +27,10 @@ COPY --chmod=755 runtime/codex-shell runtime/codex-pair runtime/entrypoint runti
 RUN set -eux; ln -s /opt/cli/node_modules/@openai/codex/bin/codex.js /usr/local/bin/codex; \
     useradd -u 99 -g 100 -M -l -d /home/codex -s /usr/local/bin/codex-shell -p '*' codex; \
     install -d -m 700 -o 99 -g 100 /home/codex; \
-    install -d -o 99 -g 100 /workspace; touch /etc/ssh/codex_authorized_keys
+    touch /etc/ssh/codex_authorized_keys
 ENV HOME=/home/codex CODEX_HOME=/home/codex/.codex CODEX_WORKDIR=/workspace
-USER 99:100
 WORKDIR /workspace
+USER 99:100
 EXPOSE 2222
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 CMD ["health"]
 ENTRYPOINT ["/usr/bin/tini","-g","--","/usr/local/bin/entrypoint"]
