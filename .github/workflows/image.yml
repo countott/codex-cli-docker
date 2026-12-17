@@ -8,11 +8,14 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check the published Linux daemon interface
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git init -q
           git fetch -q --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           python3 ci/release.py
+          unset GH_TOKEN
           export CODEX_HOME=$(mktemp -d "$HOME/test.XXXXXXXX")
           cli=dist/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex
           "$cli" app-server daemon version || echo "No active socket on clean install"

@@ -22,6 +22,8 @@ def require(ok, what):
 
 
 def get(url):
+    if url.startswith(API) and os.getenv("GH_TOKEN"):
+        return subprocess.check_output(["gh", "api", url])
     return subprocess.check_output(["curl", "-fsSL", "--proto", "=https", "--retry",
                                     "4", "--max-time", "300", url])
 
