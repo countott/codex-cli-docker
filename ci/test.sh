@@ -38,7 +38,7 @@ dc bash -ec '
     test "$HOME" = /home/codex && test "$CODEX_HOME" = /home/codex/.codex
     grep -Eq "^CapEff:[[:space:]]+0+$" /proc/1/status
     grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/1/status
-    ! touch /etc/ssh/codex_authorized_keys 2>/dev/null
+    if touch /etc/ssh/codex_authorized_keys 2>/dev/null; then exit 1; fi
     test -z "$(find /etc/ssh -name ssh_host_\\*)"
     test -x /usr/bin/tini
     for app in python3 node ssh sftp git curl rg jq sqlite3 zip unzip file ps qrencode playwright; do command -v "$app"; done
@@ -84,6 +84,8 @@ before=$(fingerprint)
 docker restart -t 3 "$name" >/dev/null
 ready
 test "$before" = "$(fingerprint)"
+port=$(docker port "$name" 2222/tcp | cut -d: -f2)
+opts[3]="Port=$port"
 remote true
 echo 'PASS restart preserved SSH identity, config and sample'
 if [[ ${3:-} == offline ]]; then
@@ -91,7 +93,13 @@ if [[ ${3:-} == offline ]]; then
         -v "$PWD/old/codex-linux-x64/vendor/x86_64-unknown-linux-musl:/opt/old:ro" \
         "$image" bash -euc '
         mkdir -p /tmp/codex-run/cold
-        /opt/old/bin/codex app-server daemon start >/dev/null 2>&1
+        echo "Checking cold start on an empty offline volume"
+        start-codex --cold
+        codex app-server daemon stop >/dev/null 2>&1
+        export CODEX_HOME=/home/codex/previous
+        mkdir -p "$CODEX_HOME" /tmp/codex-run/cold
+        echo "Preparing previous release"
+        /opt/old/bin/codex app-server daemon start
         /opt/old/bin/codex app-server daemon version | jq -e ".appServerVersion == \"0.177.0\""
         /opt/old/bin/codex app-server daemon stop >/dev/null 2>&1
         start-codex --cold
