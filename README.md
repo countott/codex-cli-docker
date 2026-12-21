@@ -27,12 +27,21 @@ docker run -d --name codex-cli --hostname=Unraid \
 | HOME | `/home/codex`，整个目录持久化，同一卷只供一个容器使用 |
 | CODEX_HOME | `/home/codex/.codex`，保留登录、配置、身份和会话 |
 | CODEX_WORKDIR | 默认 `/workspace`，可传入已有绝对路径，例如 `-e "CODEX_WORKDIR=/workspace/test space"`。启动服务和 SSH shell 会切到这里。Docker exec 另用 `-w` 指定目录 |
+| CODEX_DAEMON_UMASK | 托管服务启动时的创建掩码。未设置时为 `077`，支持 `077`、`022`、`002` 和 `000`。空值或其他值会报错。 |
 | SSH | 只允许 codex 公钥，禁用密码、root、代理、TCP 和 X11 转发。允许本地 Unix socket 转发和 internal-sftp |
 | SSH 主机密钥 | `/home/codex/.ssh/ssh_host_ed25519_key`，缺失才生成。首次连接前通过可信渠道核对指纹 |
 | 入口 | `/usr/bin/tini -g -- /usr/local/bin/entrypoint serve`，前台服务为 sshd |
 | 浏览器 | `PLAYWRIGHT_BROWSERS_PATH=/opt/browsers`，`NODE_PATH=/opt/browser/node_modules`，Node 可用 `require("playwright")` |
 
 全新命名卷使用镜像内目录的权限。已有卷或绑定目录需提前保证 UID 99 有权限，主机私钥权限应为 0600，目录不应允许其他人写入。入口不会递归修改属主，也不会重写已有配置。请为 daemon 的独立包和会话留足空间，持久卷需要允许执行。缺失配置才创建 `on-request`、`workspace-write`、工作沙箱禁网和关闭启动更新检查的默认值。工作沙箱和 SSH shell 的权限不同。容器联网仍用于登录和服务通信，内核的用户命名空间、seccomp 等限制可能使沙箱拒绝运行，需在目标环境实测。不要将不受信任的网页或代码视为已被此容器完全隔离。
+
+### 选择协作权限
+
+默认保留 `077`。如需组内协作，可在运行参数中添加 `-e CODEX_DAEMON_UMASK=002`。在所有可访问写入路径的用户都可信时才考虑 `000`。选择更宽的掩码前，`HOME` 和 `CODEX_HOME` 必须是当前用户拥有的真实目录，权限均为 `0700`。请先核对各挂载和私有数据的访问范围。
+
+这个选项由镜像的 `start-codex` 在启动或冷更新托管服务时应用，作用于该服务及继承其掩码的子进程。它覆盖服务能写入的所有位置，包括持久卷内部。即使上层目录限制了访问，内部文件仍可能带有较宽的权限。不同容器使用相同 UID 时不能靠 `0700` 互相隔离。入口初始化、SSH 密钥创建和 SSH 服务保留原有掩码。SSH 内运行 `start-codex` 也可取得此设置，普通 SSH 命令、SFTP 和独立的 `docker exec` 命令各自决定创建权限。
+
+按常规请求创建 `0666` 文件和 `0777` 目录时，`000` 保留这两种权限。目录的 setgid 位取决于父目录和文件系统。应用显式指定的权限、默认 ACL 和移动已有文件都会影响结果。此选项不会更改旧文件或重启已运行的 daemon。更新容器环境后需要重建容器，切勿让两个实例同时使用同一个 Home。下方首次发布的历史镜像尚不支持此选项。
 
 ## 登录与维护
 
