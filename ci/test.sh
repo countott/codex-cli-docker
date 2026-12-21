@@ -139,3 +139,44 @@ if [[ ${3:-} == offline ]]; then
         codex app-server daemon stop >/dev/null 2>&1
         echo "PASS offline upgrade and idempotent restart"'
 fi
+
+# Root daemon opt-in. SSH remains a different account, even with extra groups.
+docker rm -f "$name" >/dev/null
+root_opts=(--network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE
+    --cap-add SETUID --cap-add SETGID --cap-add KILL --security-opt=no-new-privileges
+    --user 0:100 --group-add 42424 --tmpfs /tmp:rw,nosuid,nodev,mode=1777
+    --tmpfs /root:rw,exec,nosuid,nodev,mode=0700,size=1g
+    --tmpfs /home/codex:rw,nosuid,nodev,mode=0700,uid=99,gid=100
+    -e HOME=/root -e CODEX_HOME=/root/.codex -e CODEX_DAEMON_UMASK=000)
+if docker run --rm "${root_opts[@]}" "$image" true; then exit 1; fi
+if docker run --rm "${root_opts[@]}" -e CODEX_ROOT_SERVICE=1 -e HOME=/home/codex "$image" true; then exit 1; fi
+docker run -d --name "$name" "${root_opts[@]}" -e CODEX_ROOT_SERVICE=1 \
+    -v "$scratch/id.pub:/etc/ssh/codex_authorized_keys:ro" "$image" >/dev/null
+ready
+docker exec -i "$name" bash -ec 'umask 077; cat >/tmp/lab_key' <"$scratch/id"
+dc bash -euc '
+    test "$(id -u):$(id -g)" = 0:100
+    test "$(stat -c %u:%a /root/.codex/config.toml)" = 0:600
+    test "$(stat -c %u:%a /home/codex/.ssh/ssh_host_ed25519_key)" = 99:600
+    pid=$(cat /tmp/codex-ssh/sshd.pid)
+    grep -Eq "^Uid:[[:space:]]+99[[:space:]]" "/proc/$pid/status"
+    grep -Eq "^Groups:[[:space:]]*$" "/proc/$pid/status"
+    grep -Eq "^CapEff:[[:space:]]+0+$" "/proc/$pid/status"
+    args=(-F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /tmp/lab_key -p 2222)
+    if ssh "${args[@]}" root@127.0.0.1 true 2>/dev/null; then exit 1; fi
+    test "$(ssh "${args[@]}" codex@127.0.0.1 "test ! -r /root/.codex/config.toml && id -u")" = 99
+    mkdir /tmp/codex-run/cold
+    start-codex --cold
+    health
+    count=0
+    for exe in /proc/[0-9]*/exe; do
+        [[ $exe -ef "$CODEX_HOME/packages/app-server-daemon/current/bin/codex" ]] || continue
+        status=${exe%exe}status
+        grep -Eq "^Uid:[[:space:]]+0[[:space:]]" "$status"
+        grep -Eq "^Gid:[[:space:]]+100[[:space:]]" "$status"
+        grep -Eq "^Umask:[[:space:]]+0000$" "$status"
+        count=$((count+1))
+    done
+    test "$count" -gt 0
+    codex app-server daemon stop >/dev/null 2>&1
+    echo "PASS root daemon, separate non-root SSH and isolated homes"'

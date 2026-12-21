@@ -24,7 +24,7 @@ RUN set -eux; \
 COPY dist/ /opt/cli/node_modules/@openai/
 COPY runtime/sshd_config /etc/ssh/sshd_config
 COPY --chmod=755 runtime/codex-shell runtime/codex-pair runtime/entrypoint runtime/start-codex runtime/health /usr/local/bin/
-RUN set -eux; ln -s /opt/cli/node_modules/@openai/codex/bin/codex.js /usr/local/bin/codex; \
+RUN set -eux; test -x /usr/bin/setpriv; ln -s /opt/cli/node_modules/@openai/codex/bin/codex.js /usr/local/bin/codex; \
     useradd -u 99 -g 100 -M -l -d /home/codex -s /usr/local/bin/codex-shell -p '*' codex; \
     install -d -m 700 -o 99 -g 100 /home/codex; \
     touch /etc/ssh/codex_authorized_keys

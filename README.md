@@ -43,6 +43,20 @@ docker run -d --name codex-cli --hostname=Unraid \
 
 按常规请求创建 `0666` 文件和 `0777` 目录时，`000` 保留这两种权限。目录的 setgid 位取决于父目录和文件系统。应用显式指定的权限、默认 ACL 和移动已有文件都会影响结果。此选项不会更改旧文件或重启已运行的 daemon。更新容器环境后需要重建容器，切勿让两个实例同时使用同一个 Home。下方首次发布的历史镜像尚不支持此选项。
 
+### 可选的 root 服务模式
+
+默认入口以 `99:100` 运行。在所有写入者、任务和依赖都可信的环境中，如确实需要托管服务和它直接启动的进程使用 UID 0，可将上面示例的用户改为 `--user 0:100`，同时加上下列参数。保留只读根文件系统、`--cap-drop=ALL`、`no-new-privileges`、临时目录和原公钥挂载。请先在宿主机创建两个独立的真实目录，均为 `0700`，其中服务目录属主为 UID 0，SSH 目录属主为 UID 99。
+
+```bash
+-e CODEX_ROOT_SERVICE=1 -e HOME=/root -e CODEX_HOME=/root/.codex \
+--cap-add=DAC_OVERRIDE --cap-add=SETUID --cap-add=SETGID --cap-add=KILL \
+-v /path/to/service-home:/root:rw -v /path/to/ssh-home:/home/codex:rw
+```
+
+两个挂载替换原单一的 Home 挂载。服务目录允许执行，已有的 `.codex` 目录也须由 UID 0 持有且权限为 `0700`。单独指定 UID 0 或单独打开开关都会被拒绝。入口只为 SSH 子进程切换到 UID 99 并清空附加组。SSH 仍只接受 codex 公钥，主机密钥在 SSH 目录中保存。请通过 `docker exec -it codex-cli codex-pair` 管理服务登录和配对，SSH 用户拥有独立的配置。
+
+迁移前停服并备份。核实旧 Home 中的配置、可执行文件、插件和符号链接均可信，再将需要的状态复制到独立服务目录，保留原件。仅将 SSH 主机密钥移交独立的 SSH 目录。避免让其他账号写入服务目录。此模式能越过可达挂载中的常规文件权限，可能读取密钥或修改其他服务的配置。请谨慎限制挂载和可执行任务的来源。官方 CLI、其沙箱规则和每个挂载的读写属性保持原样。
+
 ## 登录与维护
 
 ```bash

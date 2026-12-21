@@ -1,6 +1,31 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
+# Keep UID 99 as the default. The privileged service must opt in explicitly
+# and must never share a login home with the unprivileged SSH account.
+ssh_as=()
+sshd_opts=()
+case "${CODEX_ROOT_SERVICE-0}:$EUID" in
+    0:99) ;;
+    1:0)
+        [[ $(id -g) == 100 && $HOME == /root && $CODEX_HOME == /root/.codex ]] ||
+            { echo 'Root service needs 0:100 and a dedicated /root home' >&2; exit 1; }
+        for spec in /root:0 /home/codex:99; do
+            d=${spec%:*}
+            [[ -d $d && ! -L $d && $(stat -c %u:%a "$d") == "${spec##*:}:700" ]] ||
+                { echo 'Unsafe service or SSH home' >&2; exit 1; }
+        done
+        if [[ -e $CODEX_HOME || -L $CODEX_HOME ]]; then
+            [[ -d $CODEX_HOME && ! -L $CODEX_HOME && -O $CODEX_HOME && $(stat -c %a "$CODEX_HOME") == 700 ]] ||
+                { echo 'Unsafe root CODEX_HOME' >&2; exit 1; }
+        fi
+        ssh_as=(/usr/bin/setpriv --reuid=99 --regid=100 --clear-groups --no-new-privs
+                /usr/bin/env -i HOME=/home/codex USER=codex LOGNAME=codex LANG=C.UTF-8
+                PATH=/usr/local/bin:/usr/bin:/bin)
+        sshd_opts=(-o PidFile=/tmp/codex-ssh/sshd.pid)
+        ;;
+    *) echo 'Unexpected runtime identity or CODEX_ROOT_SERVICE setting' >&2; exit 1 ;;
+esac
 [[ $CODEX_WORKDIR = /* && $CODEX_WORKDIR != *$'\n'* ]] || { echo 'Invalid CODEX_WORKDIR' >&2; exit 1; }
 cd -- "$CODEX_WORKDIR"
 mkdir -p "$CODEX_HOME"
@@ -22,13 +47,21 @@ case "$mask" in
     *) echo 'Invalid CODEX_DAEMON_UMASK (expected 000, 002, 022 or 077)' >&2; exit 1 ;;
 esac
 run=/tmp/codex-run
-mkdir -p "$run" "$HOME/.ssh"
+mkdir -p "$run"
 printf '%s\n' "$CODEX_WORKDIR" >"$run/workdir"
-key=$HOME/.ssh/ssh_host_ed25519_key
-if [[ ! -e $key && ! -L $key ]]; then
-    ssh-keygen -q -t ed25519 -N '' -C '' -f "$key" </dev/null
+if (( EUID == 0 )); then
+    # Give the login shell the workspace location, not the daemon state or Docker group.
+    chmod 0711 "$run"
+    chmod 0644 "$run/workdir"
+    "${ssh_as[@]}" mkdir -p -m 700 /tmp/codex-ssh
 fi
-/usr/sbin/sshd -t
+key=/home/codex/.ssh/ssh_host_ed25519_key
+"${ssh_as[@]}" mkdir -p /home/codex/.ssh
+# Run the existence check as the key owner too.
+if "${ssh_as[@]}" test '!' -e "$key" && "${ssh_as[@]}" test '!' -L "$key"; then
+    "${ssh_as[@]}" ssh-keygen -q -t ed25519 -N '' -C '' -f "$key" </dev/null
+fi
+"${ssh_as[@]}" /usr/sbin/sshd "${sshd_opts[@]}" -t
 if result=$(codex login status 2>&1); then
     mkdir "$run/cold"
     start-codex --cold || touch "$run/error"
@@ -50,4 +83,4 @@ unset result
     done
 ) </dev/null &
 # Preserve the setting for start-codex invoked over SSH. Keep sshd's own umask.
-exec /usr/sbin/sshd -D -e -o "SetEnv=CODEX_DAEMON_UMASK=$mask"
+exec "${ssh_as[@]}" /usr/sbin/sshd "${sshd_opts[@]}" -D -e -o "SetEnv=CODEX_DAEMON_UMASK=$mask"
