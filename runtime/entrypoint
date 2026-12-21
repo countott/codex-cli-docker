@@ -16,6 +16,11 @@ TOML
     )
 fi
 if [[ $1 != serve ]]; then exec "$@"; fi
+mask=${CODEX_DAEMON_UMASK-077}
+case "$mask" in
+    000|002|022|077) ;;
+    *) echo 'Invalid CODEX_DAEMON_UMASK (expected 000, 002, 022 or 077)' >&2; exit 1 ;;
+esac
 run=/tmp/codex-run
 mkdir -p "$run" "$HOME/.ssh"
 printf '%s\n' "$CODEX_WORKDIR" >"$run/workdir"
@@ -44,4 +49,5 @@ unset result
         fi
     done
 ) </dev/null &
-exec /usr/sbin/sshd -D -e
+# Preserve the setting for start-codex invoked over SSH. Keep sshd's own umask.
+exec /usr/sbin/sshd -D -e -o "SetEnv=CODEX_DAEMON_UMASK=$mask"
