@@ -1,9 +1,26 @@
 #!/bin/bash
 set -euo pipefail
+umask 077
 cd -- "$CODEX_WORKDIR"
 run=/tmp/codex-run
 fail() { echo "Codex daemon: $*; inspect 'codex app-server daemon version' interactively" >&2; exit 1; }
-daemon() { timeout --foreground 90 codex app-server daemon "$@" 2>/dev/null; }
+mask=${CODEX_DAEMON_UMASK-077}
+case "$mask" in
+    077) ;;
+    000|002|022)
+        for dir in "$HOME" "$CODEX_HOME"; do
+            [[ -d $dir && ! -L $dir && -O $dir && $(stat -c %a -- "$dir") == 700 ]] ||
+                fail 'a shared daemon umask requires private, owned HOME and CODEX_HOME (0700)'
+        done ;;
+    *) fail 'invalid CODEX_DAEMON_UMASK (expected 000, 002, 022 or 077)' ;;
+esac
+daemon() (
+    # An offline update can also launch the service. Keep checks and markers private.
+    if [[ $1 == start || $1 == update && ${2:-} == --from-cli ]]; then
+        umask "$mask"
+    fi
+    exec timeout --foreground 90 codex app-server daemon "$@" 2>/dev/null
+)
 cli=$(codex --version 2>/dev/null)
 cli=${cli#codex-cli }
 [[ $cli =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'unknown CLI version'
