@@ -24,7 +24,7 @@ mkdir "$scratch/dir"
 chmod 755 "$scratch" "$scratch/dir"
 docker run -d --name "$name" "${common[@]}" -v "$volume:/home/codex" \
     -v "$scratch/id.pub:/etc/ssh/codex_authorized_keys:ro" -v "$scratch/dir:$work:ro" \
-    -e CODEX_WORKDIR="$work" -p 127.0.0.1::2222 "$image" >/dev/null
+    -e CODEX_WORKDIR="$work" -e CODEX_DAEMON_UMASK=000 -p 127.0.0.1::2222 "$image" >/dev/null
 dc() { docker exec "$name" "$@"; }
 ready() {
     for i in {1..35}; do
@@ -37,6 +37,11 @@ ready
 dc bash -ec '
     test "$(id -u)" = 99 && test "$(id -g)" = 100 && test "$(id -un)" = codex
     test "$HOME" = /home/codex && test "$CODEX_HOME" = /home/codex/.codex
+    test "$(stat -c %a "$CODEX_HOME/config.toml" "$HOME/.ssh/ssh_host_ed25519_key" | sort -u)" = 600
+    for mask in "" 0 777 008 0000; do
+        if err=$(CODEX_DAEMON_UMASK="$mask" start-codex 2>&1); then exit 1; fi
+        [[ $err == *"invalid CODEX_DAEMON_UMASK"* ]]
+    done
     grep -Eq "^CapEff:[[:space:]]+0+$" /proc/1/status
     grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/1/status
     if touch /etc/ssh/codex_authorized_keys 2>/dev/null; then exit 1; fi
@@ -60,6 +65,7 @@ opts=(-F /dev/null -o "Port=$port" -o IdentitiesOnly=yes -i "$scratch/id" -o Bat
       -o "UserKnownHostsFile=$scratch/known" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5)
 remote() { ssh "${opts[@]}" codex@127.0.0.1 "$@"; }
 test "$(remote pwd)" = "$work"
+test "$(remote 'echo "$CODEX_DAEMON_UMASK"')" = 000
 test "$(remote 'codex --version')" = "codex-cli $version"
 if ssh "${opts[@]}" -o PubkeyAuthentication=no -o PreferredAuthentications=password \
     codex@127.0.0.1 true 2>"$scratch/deny"; then exit 1; fi
@@ -93,6 +99,15 @@ if [[ ${3:-} == offline ]]; then
     docker run --rm "${common[@]}" --network none -v "$offline:/home/codex" \
         -v "$PWD/old/codex-linux-x64/vendor/x86_64-unknown-linux-musl:/opt/old:ro" \
         "$image" bash -euc '
+        check_mask() {
+            found=0
+            for f in /proc/[0-9]*/exe; do
+                [[ $f -ef "$CODEX_HOME/packages/app-server-daemon/current/bin/codex" ]] || continue
+                grep -Eq "^Umask:[[:space:]]+0${1}$" "${f%exe}status" || return 1
+                found=1
+            done
+            test "$found" = 1
+        }
         mkdir -p /tmp/codex-run/cold
         echo "Checking cold start on an empty offline volume"
         start-codex --cold || {
@@ -101,9 +116,11 @@ if [[ ${3:-} == offline ]]; then
             codex app-server daemon start
             exit 1
         }
+        check_mask 077
         codex app-server daemon stop >/dev/null 2>&1
         export CODEX_HOME=/home/codex/previous
         mkdir -p "$CODEX_HOME" /tmp/codex-run/cold
+        export CODEX_DAEMON_UMASK=000
         echo "Preparing previous release"
         /opt/old/bin/codex app-server daemon start
         /opt/old/bin/codex app-server daemon version | jq -e ".appServerVersion == \"0.177.0\""
@@ -115,6 +132,8 @@ if [[ ${3:-} == offline ]]; then
             exit 1
         }
         codex app-server daemon version | jq -e ".cliVersion == .appServerVersion"
+        check_mask 000
+        test "$(stat -c %a /tmp/codex-run/active)" = 600
         codex app-server daemon start >/dev/null 2>&1
         codex app-server daemon version | jq -e ".status == \"running\" and .cliVersion == .appServerVersion"
         codex app-server daemon stop >/dev/null 2>&1
